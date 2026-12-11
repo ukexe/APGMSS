@@ -1,0 +1,370 @@
+diff --git a/src/app/admin/grievance/[id]/page.tsx b/src/app/admin/grievance/[id]/page.tsx
+index fd753b1..355d3c4 100644
+--- a/src/app/admin/grievance/[id]/page.tsx
++++ b/src/app/admin/grievance/[id]/page.tsx
+@@ -66,6 +66,22 @@ export default function AdminGrievancePage({ params }: { params: { id: string }
+ 
+   const fetchGrievanceDetails = async () => {
+     try {
++      setLoading(true);
++      setError(null);
++
++      // First check if the grievance exists
++      const { data: grievanceExists, error: existsError } = await supabase
++        .from('grievances')
++        .select('id')
++        .eq('id', params.id)
++        .single();
++
++      if (existsError || !grievanceExists) {
++        setError('Grievance not found');
++        setLoading(false);
++        return;
++      }
++
+       // Fetch grievance details with category and workflow in a single query
+       const { data: grievanceData, error: grievanceError } = await supabase
+         .from('grievances')
+@@ -100,8 +116,8 @@ export default function AdminGrievancePage({ params }: { params: { id: string }
+       setWorkflowStates(workflowStates);
+ 
+       // Get current state and history from workflow data
+-      if (grievanceData.workflow?.[0]) {
+-        const workflow = grievanceData.workflow[0];
++      if (grievanceData.workflow) {
++        const workflow = grievanceData.workflow;
+         setCurrentState(workflow.current_state);
+         setWorkflowHistory(workflow.state_history ? JSON.parse(workflow.state_history) : []);
+         if (workflow.assigned_to) {
+@@ -129,10 +145,19 @@ export default function AdminGrievancePage({ params }: { params: { id: string }
+         .select('id, email')
+         .eq('role', 'admin');
+ 
+-      if (error) throw error;
+-      setAdmins(data || []);
++      if (error) {
++        console.error('Error fetching admins:', error);
++        throw error;
++      }
++
++      if (!data || data.length === 0) {
++        console.warn('No admin users found');
++        return;
++      }
++
++      setAdmins(data);
+       // Auto-select the first admin if none is selected
+-      if (data && data.length > 0 && !selectedAdmin) {
++      if (!selectedAdmin) {
+         setSelectedAdmin(data[0].id);
+       }
+     } catch (error) {
+@@ -172,10 +197,10 @@ export default function AdminGrievancePage({ params }: { params: { id: string }
+       // Send notification to the assigned admin
+       await sendNotification(
+         selectedAdmin,
+-        'assignment',
++        'status_update',
+         `You have been assigned to handle the state "${formatState(newState)}" for grievance "${grievance?.title}"`,
+         params.id,
+-        'assignment'
++        'status_update'
+       );
+ 
+       // Refresh data
+diff --git a/src/app/track/page.tsx b/src/app/track/page.tsx
+index 351b3b2..87ae317 100644
+--- a/src/app/track/page.tsx
++++ b/src/app/track/page.tsx
+@@ -57,15 +57,28 @@ export default function TrackPage() {
+   const fetchGrievances = async () => {
+     try {
+       setError(null);
+-      const { data: { user } } = await supabase.auth.getUser();
++      const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+       
+-      if (!user) {
++      console.log('Session:', session); // Debug log
++      
++      if (sessionError) {
++        console.error('Session error:', sessionError);
++        setError('Authentication error. Please try logging in again.');
++        setGrievances([]);
++        setLoading(false);
++        return;
++      }
++
++      if (!session?.user) {
++        console.log('No user session found'); // Debug log
+         setError('Please login to view your grievances');
+         setGrievances([]);
+         setLoading(false);
+         return;
+       }
+ 
++      console.log('Fetching grievances for user:', session.user.id); // Debug log
++
+       // Fetch grievances with their workflows in a single query
+       const { data: grievancesData, error: grievancesError } = await supabase
+         .from('grievances')
+@@ -85,23 +98,24 @@ export default function TrackPage() {
+             state_history
+           )
+         `)
+-        .eq('user_id', user.id)
++        .eq('user_id', session.user.id)
+         .order('created_at', { ascending: false });
+ 
++      console.log('Grievances query result:', { data: grievancesData, error: grievancesError }); // Debug log
++
+       if (grievancesError) {
+         console.error('Error fetching grievances:', grievancesError);
+-        setError('Failed to load grievances');
++        setError('Failed to load grievances. Please try again.');
+         setGrievances([]);
+         return;
+       }
+ 
+       if (!grievancesData || grievancesData.length === 0) {
++        console.log('No grievances found for user'); // Debug log
+         setGrievances([]);
+         return;
+       }
+ 
+-      console.log('Raw grievances data:', grievancesData); // Debug log
+-
+       // Transform the data to include workflow information
+       const transformedGrievances = grievancesData.map(grievance => ({
+         id: grievance.id,
+@@ -111,12 +125,12 @@ export default function TrackPage() {
+         priority: grievance.priority,
+         created_at: grievance.created_at,
+         category: {
+-          name: grievance.category?.[0]?.name || 'Unknown'
++          name: grievance.category?.name || 'Unknown'
+         },
+-        workflow: grievance.workflow?.[0] ? {
+-          currentState: grievance.workflow[0].current_state,
+-          history: grievance.workflow[0].state_history ? 
+-            JSON.parse(grievance.workflow[0].state_history) : []
++        workflow: grievance.workflow ? {
++          currentState: grievance.workflow.current_state,
++          history: grievance.workflow.state_history ? 
++            JSON.parse(grievance.workflow.state_history) : []
+         } : undefined
+       }));
+ 
+@@ -124,7 +138,7 @@ export default function TrackPage() {
+       setGrievances(transformedGrievances);
+     } catch (error) {
+       console.error('Error:', error);
+-      setError('An unexpected error occurred');
++      setError('An unexpected error occurred. Please try again.');
+       setGrievances([]);
+     } finally {
+       setLoading(false);
+@@ -229,7 +243,7 @@ export default function TrackPage() {
+                       <div className="mb-4">
+                         <h5 className="text-sm font-medium text-gray-900">Current State</h5>
+                         <p className="mt-1 text-sm text-indigo-600">
+-                          {formatState(grievance.workflow.currentState)}
++                          {grievance.workflow ? formatState(grievance.workflow.currentState) : 'Not Started'}
+                         </p>
+                       </div>
+ 
+diff --git a/src/lib/supabase.ts b/src/lib/supabase.ts
+index f6893d3..4828bc7 100644
+--- a/src/lib/supabase.ts
++++ b/src/lib/supabase.ts
+@@ -3,8 +3,21 @@ import { createClient } from '@supabase/supabase-js';
+ const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+ const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
+ 
++console.log('Supabase URL:', supabaseUrl);
++console.log('Supabase Key length:', supabaseAnonKey?.length);
++
+ if (!supabaseUrl || !supabaseAnonKey) {
++  console.error('Missing environment variables:', {
++    hasUrl: !!supabaseUrl,
++    hasKey: !!supabaseAnonKey
++  });
+   throw new Error('Missing Supabase environment variables');
+ }
+ 
+-export const supabase = createClient(supabaseUrl, supabaseAnonKey); 
++export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
++  auth: {
++    autoRefreshToken: true,
++    persistSession: true,
++    detectSessionInUrl: true
++  }
++}); 
+diff --git a/src/lib/workflow.ts b/src/lib/workflow.ts
+index c9e9dfd..58ec50e 100644
+--- a/src/lib/workflow.ts
++++ b/src/lib/workflow.ts
+@@ -1,5 +1,6 @@
+ import { supabase } from './supabase';
+ import type { Database } from '../types/supabase';
++import { isValidWorkflowState } from '../types/supabase';
+ 
+ type WorkflowState = Database['public']['Enums']['workflow_state'];
+ 
+@@ -12,7 +13,14 @@ export async function initializeWorkflow(grievanceId: string, categoryId: number
+       .eq('category_id', categoryId)
+       .single();
+ 
+-    if (templateError) throw templateError;
++    if (templateError) {
++      console.error('Error fetching workflow template:', templateError);
++      throw new Error('Failed to fetch workflow template');
++    }
++
++    if (!template || !template.workflow_states || template.workflow_states.length === 0) {
++      throw new Error('No workflow states found for category');
++    }
+ 
+     // Initialize workflow with first state
+     const initialState = template.workflow_states[0];
+@@ -32,10 +40,14 @@ export async function initializeWorkflow(grievanceId: string, categoryId: number
+       .select()
+       .single();
+ 
+-    if (error) throw error;
++    if (error) {
++      console.error('Error initializing workflow:', error);
++      throw new Error('Failed to initialize workflow');
++    }
++
+     return data;
+   } catch (error) {
+-    console.error('Error initializing workflow:', error);
++    console.error('Error in initializeWorkflow:', error);
+     throw error;
+   }
+ }
+@@ -47,6 +59,11 @@ export async function updateWorkflowState(
+   assignedTo?: string
+ ) {
+   try {
++    // Validate workflow state
++    if (!isValidWorkflowState(newState)) {
++      throw new Error('Invalid workflow state');
++    }
++
+     // Get current workflow
+     const { data: workflow, error: workflowError } = await supabase
+       .from('grievance_workflows')
+@@ -54,7 +71,14 @@ export async function updateWorkflowState(
+       .eq('grievance_id', grievanceId)
+       .single();
+ 
+-    if (workflowError) throw workflowError;
++    if (workflowError) {
++      console.error('Error fetching workflow:', workflowError);
++      throw new Error('Failed to fetch current workflow state');
++    }
++
++    if (!workflow) {
++      throw new Error('Workflow not found');
++    }
+ 
+     // Update state history
+     const stateHistory = JSON.parse(workflow.state_history);
+@@ -78,10 +102,14 @@ export async function updateWorkflowState(
+       .select()
+       .single();
+ 
+-    if (error) throw error;
++    if (error) {
++      console.error('Error updating workflow:', error);
++      throw new Error('Failed to update workflow state');
++    }
++
+     return data;
+   } catch (error) {
+-    console.error('Error updating workflow state:', error);
++    console.error('Error in updateWorkflowState:', error);
+     throw error;
+   }
+ }
+@@ -94,10 +122,18 @@ export async function getWorkflowTemplate(categoryId: number) {
+       .eq('category_id', categoryId)
+       .single();
+ 
+-    if (error) throw error;
++    if (error) {
++      console.error('Error fetching workflow template:', error);
++      throw new Error('Failed to fetch workflow template');
++    }
++
++    if (!data || !data.workflow_states || data.workflow_states.length === 0) {
++      throw new Error('No workflow states found for category');
++    }
++
+     return data.workflow_states;
+   } catch (error) {
+-    console.error('Error fetching workflow template:', error);
++    console.error('Error in getWorkflowTemplate:', error);
+     throw error;
+   }
+ }
+diff --git a/src/types/supabase.ts b/src/types/supabase.ts
+index f712747..67767b8 100644
+--- a/src/types/supabase.ts
++++ b/src/types/supabase.ts
+@@ -144,4 +144,36 @@ export type Database = {
+   };
+ };
+ 
+-export type WorkflowState = Database['public']['Enums']['workflow_state']; 
+\ No newline at end of file
++export type WorkflowState = Database['public']['Enums']['workflow_state'];
++
++export function isValidWorkflowState(state: string): state is WorkflowState {
++  const validStates: WorkflowState[] = [
++    'Received',
++    'Verification_Categorization',
++    'Stakeholder_Assignment',
++    'Resolution_Planning',
++    'Implementation_Response',
++    'Completed',
++    'Complaint_Submission',
++    'Initial_Assessment',
++    'Internal_Review',
++    'Resolution_Execution',
++    'Final_Confirmation',
++    'Issue_Logged',
++    'Site_Inspection',
++    'Resource_Allocation',
++    'Repair_Execution',
++    'Quality_Check',
++    'Technical_Issue_Reported',
++    'Issue_Diagnosis',
++    'Root_Cause_Analysis',
++    'Fix_Implementation',
++    'Testing_Verification',
++    'Complaint_Registration',
++    'Review_Classification',
++    'Action_Plan_Development',
++    'Solution_Execution',
++    'Feedback_Collection'
++  ];
++  return validStates.includes(state as WorkflowState);
++} 
+\ No newline at end of file
+diff --git a/supabase/migrations/001_initial_schema.sql b/supabase/migrations/001_initial_schema.sql
+index afabc4a..82150c0 100644
+--- a/supabase/migrations/001_initial_schema.sql
++++ b/supabase/migrations/001_initial_schema.sql
+@@ -41,7 +41,9 @@ CREATE POLICY "Enable insert access for authenticated users" ON public.categorie
+ -- Grievances policies
+ CREATE POLICY "Users can view their own grievances" ON public.grievances
+     FOR SELECT USING (
+-        auth.uid() = user_id OR user_id IS NULL
++        auth.uid() = user_id OR 
++        user_id IS NULL OR 
++        auth.uid() IN (SELECT id FROM auth.users WHERE role = 'admin')
+     );
+ 
+ CREATE POLICY "Users can create grievances" ON public.grievances
